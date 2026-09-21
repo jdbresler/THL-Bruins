@@ -275,6 +275,67 @@
   }
   select.rank-select:focus{outline:2px solid var(--gold); outline-offset:1px;}
 
+  /* ---- Your games / marketplace ---- */
+  .mygame-row{
+    display:grid;
+    grid-template-columns:1fr auto;
+    align-items:center;
+    gap:14px;
+    padding:14px 4px;
+    border-bottom:1px solid var(--line);
+  }
+  .mygame-row:last-child{border-bottom:none;}
+  .market-toggles{
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+    align-items:flex-end;
+  }
+  .market-toggles label{
+    display:flex;
+    align-items:center;
+    gap:7px;
+    font-size:12.5px;
+    color:var(--ice-dim);
+    cursor:pointer;
+    white-space:nowrap;
+  }
+  .market-toggles input[type=checkbox]{
+    width:16px;
+    height:16px;
+    accent-color:var(--gold);
+    cursor:pointer;
+  }
+  .market-badge{
+    display:inline-block;
+    margin-left:6px;
+    font-size:10px;
+    font-weight:700;
+    padding:2px 8px;
+    border-radius:999px;
+    vertical-align:middle;
+    white-space:nowrap;
+  }
+  .market-badge.trade{
+    background:rgba(111,211,247,0.18);
+    color:var(--blue);
+    border:1px solid rgba(111,211,247,0.4);
+  }
+  .market-badge.bulk{
+    background:rgba(63,191,127,0.18);
+    color:var(--green);
+    border:1px solid rgba(63,191,127,0.4);
+  }
+  select.reassign-select{
+    background:var(--panel-2);
+    color:var(--ice);
+    border:1px solid var(--line-strong);
+    border-radius:7px;
+    padding:6px 8px;
+    font-size:12.5px;
+    font-weight:600;
+  }
+
   .sticky-footer{
     position:sticky;
     bottom:14px;
@@ -431,6 +492,8 @@
     .game-cost{display:none;}
     .order-grid, .status-grid, .summary-grid{grid-template-columns:1fr 1fr;}
     .player-grid{grid-template-columns:1fr;}
+    .mygame-row{grid-template-columns:1fr;}
+    .market-toggles{align-items:flex-start; margin-top:8px;}
   }
 </style>
 </head>
@@ -569,6 +632,14 @@ async function getAllStatuses(){
   }
   return out;
 }
+async function getMarketplace(){
+  const r = await fbGet("/draft/marketplace");
+  return (r.ok && r.value) ? r.value : {};
+}
+async function setMarketplace(obj){
+  const r = await fbSet("/draft/marketplace", obj);
+  return r.ok;
+}
 
 
 /* ---------------- Header ---------------- */
@@ -637,17 +708,20 @@ async function renderPlayer(name){
   const existing = await getRanking(name);
 
   if(draftResult){
-    // Draft already run
-    app.innerHTML = `
-      ${header(name, true)}
-      <div class="panel confirm-box">
-        <div class="big">The draft is complete</div>
-        <p>${existing ? "Your rankings were locked in and used." : "The draft ran without a submission from you — check with the admin if that's a surprise."}</p>
-        <div style="margin-top:18px;">
-          <button class="btn" onclick="renderResults()">View results</button>
+    if(existing){
+      await renderMyGames(name, draftResult);
+    } else {
+      app.innerHTML = `
+        ${header(name, true)}
+        <div class="panel confirm-box">
+          <div class="big">The draft is complete</div>
+          <p>The draft ran without a submission from you — check with the admin if that's a surprise.</p>
+          <div style="margin-top:18px;">
+            <button class="btn" onclick="renderResults()">View results</button>
+          </div>
         </div>
-      </div>
-    `;
+      `;
+    }
     return;
   }
 
@@ -751,9 +825,86 @@ async function submitRankings(name){
   `;
 }
 
+/* ---------------- Your games (post-draft: trade / bulk-sale marking) ---------------- */
+async function renderMyGames(name, draftResult){
+  app.innerHTML = `<div class="loading">Loading your games…</div>`;
+  const marketplace = await getMarketplace();
+  const assignment = draftResult.assignment;
+  const myGameNums = Object.entries(assignment)
+    .filter(([g, owner]) => owner === name)
+    .map(([g]) => Number(g))
+    .sort((a,b) => a-b);
+  const myGames = GAMES.filter(g => myGameNums.includes(g.num));
+
+  const rows = myGames.map(g => {
+    const flags = marketplace[g.num] || {};
+    return `
+      <div class="mygame-row" data-gamenum="${g.num}">
+        <div class="game-info">
+          <div class="opp">${g.opp}</div>
+          <div class="meta">${fmtDate(g.date)} · ${g.day} · ${g.time}</div>
+          ${g.theme ? `<div class="theme-badge">${g.theme}</div>` : ""}
+          <div class="meta" style="margin-top:4px; color:var(--gold); font-weight:700;">${fmtMoney(g.cost)}</div>
+        </div>
+        <div class="market-toggles">
+          <label><input type="checkbox" class="trade-cb" ${flags.trade ? "checked":""}> Open to trade</label>
+          <label><input type="checkbox" class="bulk-cb" ${flags.bulkSale ? "checked":""}> Open to bulk sale</label>
+        </div>
+      </div>`;
+  }).join("");
+
+  app.innerHTML = `
+    ${header(name + " · your games", true)}
+    <div class="panel">
+      <h2 class="section-title">Your ${myGames.length} games</h2>
+      <p class="hint">Mark any of these as open to trade or bulk sale — this shows up on the results page so everyone can see what's available. Check both if either works for you.</p>
+      ${rows}
+    </div>
+    <div class="sticky-footer">
+      <div class="progress-text" id="market-save-status"></div>
+      <button class="btn" id="save-market-btn" onclick="saveMarketplace('${name}')">Save availability</button>
+    </div>
+    <div class="results-cta">
+      <button class="btn secondary" onclick="renderResults()">View full results</button>
+    </div>
+  `;
+}
+
+async function saveMarketplace(name){
+  const btn = document.getElementById('save-market-btn');
+  btn.disabled = true;
+  btn.textContent = "Saving…";
+  const current = await getMarketplace();
+  document.querySelectorAll('.mygame-row').forEach(row => {
+    const gnum = row.getAttribute('data-gamenum');
+    const trade = row.querySelector('.trade-cb').checked;
+    const bulk = row.querySelector('.bulk-cb').checked;
+    if(trade || bulk){
+      current[gnum] = {trade, bulkSale: bulk};
+    } else {
+      delete current[gnum];
+    }
+  });
+  const ok = await setMarketplace(current);
+  btn.disabled = false;
+  btn.textContent = "Save availability";
+  const statusEl = document.getElementById('market-save-status');
+  if(!ok){
+    if(statusEl) statusEl.innerHTML = `<span style="color:var(--red)">Couldn't save — try again</span>`;
+    return;
+  }
+  if(statusEl){
+    statusEl.innerHTML = `<span style="color:var(--green)">Saved ✓</span>`;
+    setTimeout(() => { if(statusEl) statusEl.textContent = ""; }, 2500);
+  }
+}
+
 /* ---------------- Admin ---------------- */
 const ADMIN_PASSWORD = "bres";
 let adminUnlocked = false;
+let _adminEditMode = false;
+let _lastDraftResult = null;
+let _lastStatuses = null;
 
 function promptForAdminPassword(){
   app.innerHTML = `
@@ -793,7 +944,7 @@ async function renderAdmin(){
   const draftResult = await getDraftResult();
 
   if(draftResult){
-    renderAdminResults(draftResult, statuses);
+    await renderAdminResults(draftResult, statuses, {isAdmin:true});
     return;
   }
 
@@ -916,14 +1067,24 @@ async function runDraft(){
     return;
   }
   const statuses = await getAllStatuses();
-  renderAdminResults(result, statuses);
+  await renderAdminResults(result, statuses, {isAdmin:true});
 }
 
-function renderAdminResults(draftResult, statuses){
+async function renderAdminResults(draftResult, statuses, opts={}){
+  const isAdmin = !!opts.isAdmin;
+  const marketplace = await getMarketplace();
+  _lastDraftResult = draftResult;
+  _lastStatuses = statuses;
+
   const assignment = draftResult.assignment;
   const rows = GAMES.map(g => {
     const owner = assignment[g.num];
     const color = PLAYER_COLORS[owner] || "#999";
+    const flags = marketplace[g.num] || {};
+    const badges = `${flags.trade ? `<span class="market-badge trade">Trade</span>` : ""}${flags.bulkSale ? `<span class="market-badge bulk">Bulk sale</span>` : ""}`;
+    const ownerCell = (isAdmin && _adminEditMode)
+      ? `<select class="reassign-select" data-gamenum="${g.num}">${PLAYERS.map(p => `<option value="${p}" ${p===owner?"selected":""}>${p}</option>`).join("")}</select>`
+      : `<span class="pill" style="background:${color}">${owner}</span>${badges}`;
     return `
       <tr>
         <td>${g.num}</td>
@@ -932,7 +1093,7 @@ function renderAdminResults(draftResult, statuses){
         <td>${g.time}</td>
         <td>${g.opp}${g.theme ? `<div class="theme-badge" style="margin-top:4px;">${g.theme}</div>` : ""}</td>
         <td>${fmtMoney(g.cost)}</td>
-        <td><span class="pill" style="background:${color}">${owner}</span></td>
+        <td>${ownerCell}</td>
       </tr>`;
   }).join("");
 
@@ -951,8 +1112,27 @@ function renderAdminResults(draftResult, statuses){
       </div>`;
   }).join("");
 
+  const editControls = isAdmin ? `
+    <div class="action-row" style="margin-top:14px;">
+      <button class="btn secondary" onclick="toggleEditMode()">${_adminEditMode ? "Cancel editing" : "Edit allocations"}</button>
+      ${_adminEditMode ? `<button class="btn" onclick="saveReassignments()">Save changes</button>` : ""}
+    </div>
+    ${_adminEditMode ? `<p class="hint" style="margin-top:10px; margin-bottom:0;">Change any dropdown to move that game to a different person — useful if two people agreed to a trade. Saving clears the trade/bulk-sale flags on any game you reassign.</p>` : ""}
+  ` : "";
+
+  const redoPanel = isAdmin ? `
+    <div class="panel">
+      <h2 class="section-title">Redo</h2>
+      <p class="hint">Re-running keeps everyone's submitted rankings but lets you pick a new draft order. Clearing rankings wipes everything and starts over.</p>
+      <div class="action-row">
+        <button class="btn secondary" onclick="redoDraftOrder()">Re-run with a new order</button>
+        <button class="btn danger" onclick="resetAllRankings()">Clear all rankings</button>
+      </div>
+    </div>
+  ` : "";
+
   app.innerHTML = `
-    ${header("Admin dashboard · draft complete", true)}
+    ${header(isAdmin ? "Admin dashboard · draft complete" : "Draft results", true)}
     <div class="panel wide">
       <h2 class="section-title">Draft order used</h2>
       <p class="hint">${draftResult.order.map((p,i) => `${i+1}. ${p}`).join(" &nbsp; ")}</p>
@@ -966,16 +1146,52 @@ function renderAdminResults(draftResult, statuses){
           <tbody>${rows}</tbody>
         </table>
       </div>
+      ${editControls}
     </div>
-    <div class="panel">
-      <h2 class="section-title">Redo</h2>
-      <p class="hint">Re-running keeps everyone's submitted rankings but lets you pick a new draft order. Clearing rankings wipes everything and starts over.</p>
-      <div class="action-row">
-        <button class="btn secondary" onclick="redoDraftOrder()">Re-run with a new order</button>
-        <button class="btn danger" onclick="resetAllRankings()">Clear all rankings</button>
-      </div>
-    </div>
+    ${redoPanel}
   `;
+}
+
+async function toggleEditMode(){
+  _adminEditMode = !_adminEditMode;
+  await renderAdminResults(_lastDraftResult, _lastStatuses, {isAdmin:true});
+}
+
+async function saveReassignments(){
+  const selects = document.querySelectorAll('.reassign-select');
+  const newAssignment = {..._lastDraftResult.assignment};
+  const changedGames = [];
+  selects.forEach(sel => {
+    const gnum = sel.getAttribute('data-gamenum');
+    const newOwner = sel.value;
+    if(newAssignment[gnum] !== newOwner){
+      changedGames.push(gnum);
+      newAssignment[gnum] = newOwner;
+    }
+  });
+
+  if(changedGames.length === 0){
+    _adminEditMode = false;
+    await renderAdminResults(_lastDraftResult, _lastStatuses, {isAdmin:true});
+    return;
+  }
+
+  if(!confirm(`Reassign ${changedGames.length} game(s)? This will also clear any trade/bulk-sale flags on those games.`)) return;
+
+  const updatedResult = {..._lastDraftResult, assignment:newAssignment, lastEditedAt:new Date().toISOString()};
+  const ok = await setDraftResult(updatedResult);
+  if(!ok){
+    alert("Couldn't save the changes. Please try again.");
+    return;
+  }
+
+  const marketplace = await getMarketplace();
+  changedGames.forEach(g => delete marketplace[g]);
+  await setMarketplace(marketplace);
+
+  _adminEditMode = false;
+  const statuses = await getAllStatuses();
+  await renderAdminResults(updatedResult, statuses, {isAdmin:true});
 }
 
 async function redoDraftOrder(){
@@ -996,10 +1212,7 @@ async function renderResults(){
     return;
   }
   const statuses = await getAllStatuses();
-  renderAdminResults(draftResult, statuses);
-  // swap the admin-only actions out for a plain back button for regular users
-  const actionsPanel = app.querySelector('.panel:last-child');
-  if(actionsPanel) actionsPanel.remove();
+  await renderAdminResults(draftResult, statuses, {isAdmin:false});
 }
 
 /* ---------------- Boot ---------------- */
