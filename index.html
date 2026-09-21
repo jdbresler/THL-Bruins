@@ -692,6 +692,8 @@ async function renderHome(){
       <p class="hint">Pick your name to rank the first ${TOTAL_GAMES} games from 1 (most want) to ${TOTAL_GAMES} (least want). No one else can see your list.</p>
       <div class="player-grid">${playerButtons}</div>
       <div class="admin-row">
+        <button class="text-link" onclick="renderResults()">Continue as guest (view only)</button>
+        <span style="color:var(--line-strong); margin:0 10px;">·</span>
         <button class="text-link" onclick="renderAdmin()">I'm the admin</button>
       </div>
     </div>
